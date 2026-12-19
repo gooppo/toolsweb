@@ -1,0 +1,1060 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TikZ 白板 · 拖拽排版生成 TikZ 节点代码</title>
+<style>
+  :root{
+    --bg:#f4f5f7; --panel:#ffffff; --line:#e2e5ea; --ink:#1f2329;
+    --muted:#6b7280; --accent:#2563eb; --accent-soft:#e8f0fe;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    background:var(--bg); color:var(--ink); display:flex; flex-direction:column;
+  }
+  /* ===== 顶栏 ===== */
+  header{
+    display:flex; align-items:center; gap:14px; flex-wrap:wrap;
+    padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--line);
+  }
+  header h1{font-size:15px; font-weight:700; margin-right:8px}
+  header .group{display:flex; align-items:center; gap:6px; flex-wrap:wrap}
+  header label{font-size:12px; color:var(--muted)}
+  select,input[type=number],input[type=text]{
+    border:1px solid var(--line); border-radius:6px; padding:5px 8px; font-size:13px;
+    background:#fff; color:var(--ink);
+  }
+  input[type=number]{width:64px}
+  button{
+    border:1px solid var(--line); background:#fff; border-radius:6px; padding:6px 10px;
+    font-size:13px; cursor:pointer; color:var(--ink);
+  }
+  button:hover{border-color:var(--accent); color:var(--accent)}
+  button.primary{background:var(--accent); border-color:var(--accent); color:#fff}
+  button.primary:hover{background:#1d4fc4; color:#fff}
+  .spacer{flex:1}
+  .switch{display:flex; align-items:center; gap:5px; font-size:12px; color:var(--muted)}
+
+  /* ===== 主体三栏 ===== */
+  main{flex:1; display:flex; gap:12px; padding:12px 16px; min-height:0}
+  /* 左工具条 */
+  #toolbar{
+    width:120px; background:var(--panel); border:1px solid var(--line); border-radius:10px;
+    padding:10px; display:flex; flex-direction:column; gap:8px; height:fit-content;
+  }
+  #toolbar .tt{font-size:12px; color:var(--muted); margin-bottom:2px}
+  #toolbar button{text-align:left}
+
+  /* 中间白板 */
+  #boardWrap{
+    flex:1; display:flex; align-items:center; justify-content:center; min-width:0;
+    overflow:auto; background:
+      linear-gradient(#eceef1 1px, transparent 1px) 0 0/24px 24px,
+      linear-gradient(90deg,#eceef1 1px, transparent 1px) 0 0/24px 24px;
+    border:1px solid var(--line); border-radius:10px; padding:24px;
+  }
+  #board{
+    position:relative; background:#fff; border:1.5px solid #c9ced6; border-radius:4px;
+    box-shadow:0 4px 18px rgba(0,0,0,.10);
+    background-image:radial-gradient(#e6e9ee 1px, transparent 1px);
+    background-size:20px 20px;
+    transform-origin:0 0; cursor:default;
+  }
+  #board.ctrl-pan{cursor:grab}
+  #board.panning{cursor:grabbing}
+  .el{position:absolute; cursor:move; user-select:none; touch-action:none;}
+  .el.selected{outline:1.5px dashed var(--accent); outline-offset:2px}
+  /* 线段/箭头容器：铺满白板，内部 SVG 画线，与其他元素同一层叠顺序 */
+  .el.el-line{left:0; top:0; width:100%; height:100%; pointer-events:none;}
+  .el-line.selected{outline:none}
+  .el-line svg.line-svg{position:absolute; inset:0; width:100%; height:100%;}
+  .svg-line{pointer-events:stroke; cursor:move; pointer-events:stroke}
+  .el .shape{
+    width:100%; height:100%; display:flex; align-items:center; justify-content:center;
+    text-align:center; overflow:hidden; word-break:break-word; font-size:14px; line-height:1.25;
+  }
+  .el .shape.rect{border:1.2px solid #000}
+  .el .shape.ellipse{border:1.2px solid #000; border-radius:50%}
+  .el .shape.text{background:transparent; border:none}
+  .el img.el-img{width:100%; height:100%; object-fit:contain; border:1.2px solid #000}
+  .el .handle{
+    position:absolute; right:-7px; bottom:-7px; width:14px; height:14px; background:#fff;
+    border:1.5px solid var(--accent); border-radius:3px; cursor:nwse-resize; display:none;
+  }
+  .el.selected .handle{display:block}
+
+  /* 线段 / 箭头 */
+  .ep{
+    position:absolute; width:12px; height:12px; background:#fff; border:1.5px solid var(--accent);
+    border-radius:50%; cursor:crosshair; display:none; z-index:3; transform:translate(-50%,-50%);
+  }
+  .ep.on{display:block}
+  .shape[contenteditable="true"]{outline:1.5px dashed var(--accent); cursor:text}
+  #marquee{position:absolute; border:1px solid var(--accent); background:rgba(37,99,235,.12); z-index:4; pointer-events:none;}
+  .ghost{position:absolute; pointer-events:none; opacity:.55; z-index:5;}
+  .ghost .shape{width:100%; height:100%; display:flex; align-items:center; justify-content:center; text-align:center; font-size:14px;}
+  .ghost .shape.rect{border:1.2px solid #000}
+  .ghost .shape.ellipse{border:1.2px solid #000; border-radius:50%}
+  .ghost .shape.text{background:transparent; border:none}
+
+  /* 右栏 */
+  #side{width:340px; display:flex; flex-direction:column; gap:12px; min-height:0}
+  .card{background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px}
+  .card h3{font-size:13px; font-weight:700; margin-bottom:10px}
+  .row{display:flex; align-items:center; gap:8px; margin-bottom:8px}
+  .row label{font-size:12px; color:var(--muted); width:74px; flex:none}
+  .row input[type=text]{flex:1; min-width:0}
+  .row input[type=color]{width:38px; height:28px; border:1px solid var(--line); border-radius:6px; padding:2px; background:#fff}
+  .row input[type=number]{width:72px}
+  .hint{font-size:11px; color:var(--muted); line-height:1.5; margin-top:6px}
+  #codeCard{flex:1; display:flex; flex-direction:column; min-height:180px}
+  #code{
+    flex:1; width:100%; min-height:160px; border:1px solid var(--line); border-radius:8px;
+    font-family:"JetBrains Mono","Fira Code",Consolas,monospace; font-size:12px; line-height:1.6;
+    padding:10px; resize:none; background:#fafbfc; color:#1f2329;
+  }
+  .code-btns{display:flex; gap:8px; margin-top:8px}
+  .empty{font-size:12px; color:var(--muted); padding:8px 0}
+  .coord{font-size:11px; color:var(--muted); margin-top:4px}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>TikZ 白板</h1>
+  <div class="group">
+    <label>比例</label>
+    <select id="ratioSel">
+      <option value="16/9" selected>16 : 9</option>
+      <option value="4/3">4 : 3</option>
+      <option value="1/1">1 : 1</option>
+      <option value="3/4">3 : 4</option>
+      <option value="9/16">9 : 16</option>
+    </select>
+  </div>
+  <div class="group">
+    <label>板宽</label>
+    <input type="number" id="modelW" value="12" min="2" max="40" step="0.5"> cm
+  </div>
+  <div class="switch"><input type="checkbox" id="snap"> 网格吸附</div>
+  <button id="resetViewBtn">重置视图</button>
+  <div class="spacer"></div>
+  <button class="primary" id="exportBtn">导出 LaTeX</button>
+  <button id="copyBtn">复制代码</button>
+  <button id="downloadBtn">下载 .tex</button>
+</header>
+
+<main>
+  <!-- 左工具条 -->
+  <div id="toolbar">
+    <div class="tt">添加元素</div>
+    <button id="addRect">▭ 矩形节点</button>
+    <button id="addEllipse">◯ 椭圆节点</button>
+    <button id="addText">T 文本节点</button>
+    <button id="addLine">／ 线段</button>
+    <button id="addArrow">→ 箭头</button>
+    <button id="addImage">🖼 插入图片</button>
+    <input type="file" id="fileInput" accept="image/*" hidden>
+    <div class="tt" style="margin-top:6px">编辑</div>
+    <button id="delBtn">🗑 删除选中</button>
+    <button id="clearBtn">清空白板</button>
+    <div class="tt" style="margin-top:6px">层次</div>
+    <button id="layerFront">⬆ 置顶</button>
+    <button id="layerUp">↗ 上移一层</button>
+    <button id="layerDown">↙ 下移一层</button>
+    <button id="layerBack">⬇ 置底</button>
+  </div>
+
+  <!-- 白板 -->
+  <div id="boardWrap"><div id="board"></div></div>
+
+  <!-- 右栏 -->
+  <div id="side">
+    <div class="card" id="propCard">
+      <h3>属性</h3>
+      <div class="empty" id="propEmpty">点击白板上的元素进行编辑</div>
+      <div id="propBody" style="display:none">
+        <div class="row" id="pLabelRow"><label>标签文字</label><input type="text" id="pLabel"></div>
+        <div class="row" id="pFillRow"><label>填充色</label><input type="color" id="pFill">
+          <label class="switch" style="width:auto"><input type="checkbox" id="pNoFill"> 无填充</label></div>
+        <div class="row" id="pDrawRow"><label>颜色</label><input type="color" id="pDraw"></div>
+        <div class="row" id="pSizeRow"><label>宽 (cm)</label><input type="number" id="pW" step="0.1" min="0.2">
+          <label>高 (cm)</label><input type="number" id="pH" step="0.1" min="0.2"></div>
+        <div class="row" id="pPosRow"><label>X (cm)</label><input type="number" id="pX" step="0.1">
+          <label>Y (cm)</label><input type="number" id="pY" step="0.1"></div>
+        <div class="row" id="pStrokeRow" style="display:none"><label>粗细 (pt)</label><input type="number" id="pThick" step="0.1" min="0.2"></div>
+        <div class="row" id="pLenRow" style="display:none"><label>长度 (cm)</label><input type="number" id="pLen" step="0.1" min="0.2"></div>
+        <div class="row" id="pFileRow" style="display:none"><label>图片文件名</label><input type="text" id="pFile" placeholder="fig1.png"></div>
+        <div class="coord" id="pCoord"></div>
+      </div>
+    </div>
+
+    <div class="card" id="codeCard">
+      <h3>导出 TikZ 代码</h3>
+      <textarea id="code" readonly spellcheck="false" placeholder="排版完成后，点击右上角「导出 LaTeX」，在此生成可复制的 tikzpicture 代码。"></textarea>
+      <div class="code-btns">
+        <button id="resetCam">坐标说明</button>
+      </div>
+      <div class="hint">操作：Ctrl+滚轮缩放，Ctrl+拖拽平移画布，直接拖框多选。仅导出 tikzpicture 片段（无文档头）；图片只写文件名。坐标以白板中心为原点，x 右 y 上，单位 cm。</div>
+    </div>
+  </div>
+</main>
+
+<script>
+/* ================= 状态与常量 ================= */
+const BOARD_PX_W = 1000;                 // 内部横向像素坐标（固定基准）
+let RATIO = 16/9;                        // 画幅比例
+let MODEL_W = 12;                        // 板物理宽度 cm
+let elements = [];
+let selectedIds = [];          // 多选集合，末项为当前主选中（用于属性编辑）
+let seq = 0;
+
+function getSelected(){ return selectedIds[selectedIds.length-1] || null; }
+
+const board = document.getElementById('board');
+const ratioSel = document.getElementById('ratioSel');
+const modelWEl = document.getElementById('modelW');
+
+function pxH(){ return BOARD_PX_W / RATIO; }        // 内部纵向像素
+function cmPerPx(){ return MODEL_W / BOARD_PX_W; }  // 每 px 对应 cm
+
+/* ================= 工具 ================= */
+const $ = id => document.getElementById(id);
+function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+function uid(){ return 'n' + (++seq); }
+
+// hex -> TikZ rgb,255 颜色（兼容 3 位 / 6 位）
+function hexToTikz(hex){
+  let m = hex.replace('#','');
+  if(m.length===3) m = m.split('').map(c=>c+c).join('');
+  const r = parseInt(m.slice(0,2),16), g = parseInt(m.slice(2,4),16), b = parseInt(m.slice(4,6),16);
+  return `rgb,255:red,${r};green,${g};blue,${b}`;
+}
+// 内部 px(左上角) -> TikZ 中心坐标
+function pxToTikz(el){
+  const s = cmPerPx();
+  const cx = el.x + el.w/2, cy = el.y + el.h/2;
+  return {
+    x: (cx - BOARD_PX_W/2) * s,
+    y: (pxH()/2 - cy) * s
+  };
+}
+function tikzToPx(cmx, cmy){
+  const s = cmPerPx();
+  const cx = cmx/s + BOARD_PX_W/2;
+  const cy = pxH()/2 - cmy/s;
+  return {cx, cy};
+}
+const r2 = v => Math.round(v*100)/100;
+
+/* ================= 白板尺寸 / 视图变换 ================= */
+function applyView(){
+  board.style.transform = `translate(${view.panX}px, ${view.panY}px) scale(${view.scale})`;
+}
+
+function resizeBoard(){
+  board.style.aspectRatio = RATIO;
+  // 内部坐标基准固定 1000 宽，显示宽度自适应容器
+  const wrap = $('boardWrap');
+  const availW = wrap.clientWidth - 48;
+  const availH = wrap.clientHeight - 48;
+  let w = availW, h = w / RATIO;
+  if(h > availH){ h = availH; w = h * RATIO; }
+  board.style.width = Math.max(280, w) + 'px';
+  board.style.height = 'auto';
+  applyView();
+}
+
+/* ================= 元素操作 ================= */
+const isLine = el => el.type==='line' || el.type==='arrow';
+
+function addElement(type, cx=BOARD_PX_W/2, cy=pxH()/2, extra={}){
+  let el;
+  if(type==='line' || type==='arrow'){
+    const L=240;
+    el = { id:uid(), type, x1:cx-L/2, y1:cy, x2:cx+L/2, y2:cy,
+           thick:1.2, draw:'#000000', ...extra };
+  } else {
+    const w = type==='text' ? 160 : 180;
+    const h = type==='image' ? 120 : (type==='text' ? 56 : 110);
+    el = {
+      id: uid(), type,
+      x: cx - w/2, y: cy - h/2, w, h,
+      label: type==='text' ? '文本' : '',
+      draw: '#000000', fill: '#ffffff', noFill: false,
+      imgSrc: '', imgFile: 'image1.png',
+      ...extra
+    };
+    el.x = clamp(el.x, 0, BOARD_PX_W - el.w);
+    el.y = clamp(el.y, 0, pxH() - el.h);
+  }
+  elements.push(el);
+  selectedIds = [el.id];
+  render();
+  return el;
+}
+
+function getEl(id){ return elements.find(e=>e.id===id); }
+
+function deleteSelected(){
+  if(!selectedIds.length) return;
+  const del = new Set(selectedIds);
+  elements = elements.filter(e=>!del.has(e.id));
+  selectedIds = [];
+  render();
+}
+
+/* 层次调整：数组尾部 = 最上层 */
+function moveLayer(dir){
+  if(!selectedIds.length) return;
+  const sel = new Set(selectedIds);
+  const rest = elements.filter(e=>!sel.has(e.id));
+  const picked = elements.filter(e=>sel.has(e.id));
+  if(dir==='front'){
+    elements = [...rest, ...picked];
+  } else if(dir==='back'){
+    elements = [...picked, ...rest];
+  } else if(dir==='up'){
+    // 选中元素与后一个非选中元素交换（往上一层）
+    for(let i=elements.length-2;i>=0;i--){
+      if(sel.has(elements[i].id) && !sel.has(elements[i+1].id)){
+        [elements[i], elements[i+1]] = [elements[i+1], elements[i]];
+      }
+    }
+  } else if(dir==='down'){
+    // 选中元素与前一个非选中元素交换（往下一层）
+    for(let i=1;i<elements.length;i++){
+      if(sel.has(elements[i].id) && !sel.has(elements[i-1].id)){
+        [elements[i], elements[i-1]] = [elements[i-1], elements[i]];
+      }
+    }
+  }
+  render();
+}
+
+/* ================= 渲染（增量：复用已有 DOM，避免图片重复加载） ================= */
+const SVGNS = 'http://www.w3.org/2000/svg';
+const MARKER_DEFS = `<defs><marker id="arrowHead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker></defs>`;
+
+function ensureDefsSvg(){
+  let d = document.getElementById('defsSvg');
+  if(!d){
+    d = document.createElementNS(SVGNS, 'svg');
+    d.id = 'defsSvg';
+    d.style.position='absolute'; d.style.width='0'; d.style.height='0';
+    d.innerHTML = MARKER_DEFS;
+    board.appendChild(d);
+  }
+  return d;
+}
+
+function clampElement(el){
+  if(isLine(el)){
+    el.x1 = clamp(el.x1, 0, BOARD_PX_W); el.x2 = clamp(el.x2, 0, BOARD_PX_W);
+    el.y1 = clamp(el.y1, 0, pxH());     el.y2 = clamp(el.y2, 0, pxH());
+  } else {
+    el.w = clamp(el.w, 40, BOARD_PX_W);
+    el.h = clamp(el.h, 30, pxH());
+    el.x = clamp(el.x, 0, BOARD_PX_W - el.w);
+    el.y = clamp(el.y, 0, pxH() - el.h);
+  }
+}
+
+function render(){
+  elements.forEach(clampElement);
+  ensureDefsSvg();
+  const aliveIds = new Set(elements.map(e => e.id));
+
+  /* ---- 为每个元素（含线段/箭头）复用或创建独立容器，DOM 顺序即层次 ---- */
+  elements.forEach(el=>{
+    let div = board.querySelector(`.el[data-id="${el.id}"]`);
+    if(!div){
+      div = document.createElement('div');
+      div.dataset.id = el.id;
+      board.appendChild(div);
+    }
+    if(isLine(el)) setupLineDiv(div, el);
+    else setupShapeDiv(div, el);
+  });
+
+  /* ---- 按数组顺序重排：后出现的在上层 ---- */
+  elements.forEach(el=>{
+    const n = board.querySelector(`.el[data-id="${el.id}"]`);
+    if(n) board.appendChild(n);
+  });
+
+  /* ---- 清理已删除元素的残留节点 ---- */
+  board.querySelectorAll('.el').forEach(n=>{
+    if(!aliveIds.has(n.dataset.id)) n.remove();
+  });
+  board.querySelectorAll('.ep').forEach(n=>{
+    const e = getEl(n.dataset.id);
+    if(!e || !isLine(e)) n.remove();
+  });
+
+  bindBoardEvents();
+  renderProps();
+}
+
+function setupShapeDiv(div, el){
+  if(!div.querySelector('.shape') && !div.querySelector('.el-img')){
+    div.innerHTML = el.type==='image'
+      ? `<img class="el-img" draggable="false" alt="">`
+      : `<div class="shape"></div>`;
+    div.appendChild(Object.assign(document.createElement('div'), {className:'handle'}));
+  }
+  div.className = 'el' + (selectedIds.includes(el.id) ? ' selected' : '');
+  div.style.left = (el.x/BOARD_PX_W*100) + '%';
+  div.style.top  = (el.y/pxH()*100) + '%';
+  div.style.width = (el.w/BOARD_PX_W*100) + '%';
+  div.style.height = (el.h/pxH()*100) + '%';
+
+  const shape = div.querySelector('.shape');
+  const img = div.querySelector('.el-img');
+  if(img){
+    // 仅在图片来源变化时才写 src，避免每次重绘触发图片重新解码
+    if(img.getAttribute('src') !== (el.imgSrc||'')) img.setAttribute('src', el.imgSrc||'');
+    img.style.borderColor = el.draw;
+  } else if(shape){
+    shape.className = 'shape ' + el.type;
+    shape.style.borderColor = el.draw;
+    shape.style.background = el.noFill ? 'transparent' : el.fill;
+    const text = el.label || '';
+    if(shape.textContent !== text) shape.textContent = text;
+  }
+}
+
+function setupLineDiv(div, el){
+  div.className = 'el el-line' + (selectedIds.includes(el.id) ? ' selected' : '');
+  div.style.left='0'; div.style.top='0'; div.style.width='100%'; div.style.height='100%';
+  let svg = div.querySelector('svg.line-svg');
+  if(!svg){
+    svg = document.createElementNS(SVGNS, 'svg');
+    svg.classList.add('line-svg');
+    svg.innerHTML = '<line class="svg-line hit"></line><line class="svg-line vis"></line>';
+    div.appendChild(svg);
+  }
+  svg.setAttribute('viewBox', `0 0 ${BOARD_PX_W} ${pxH()}`);
+  const hit = svg.querySelector('.hit'), vis = svg.querySelector('.vis');
+  hit.dataset.id = el.id; vis.dataset.id = el.id;
+  setLineAttrs(hit, el);
+  hit.setAttribute('stroke', 'transparent');
+  hit.setAttribute('stroke-width', Math.max(el.thick*1.4+14, 18));
+  setLineAttrs(vis, el);
+  if(el.type==='arrow') vis.setAttribute('marker-end', 'url(#arrowHead)');
+  else vis.removeAttribute('marker-end');
+  upsertEndHandles(el);
+}
+
+function setLineAttrs(line, el){
+  line.setAttribute('x1', el.x1); line.setAttribute('y1', el.y1);
+  line.setAttribute('x2', el.x2); line.setAttribute('y2', el.y2);
+  line.setAttribute('stroke', el.draw);
+  line.setAttribute('stroke-width', el.thick*1.4);
+  line.setAttribute('stroke-linecap', 'round');
+}
+
+function upsertEndHandles(el){
+  [['a',el.x1,el.y1],['b',el.x2,el.y2]].forEach(([end,x,y])=>{
+    let h = board.querySelector(`.ep[data-id="${el.id}"][data-end="${end}"]`);
+    if(!h){
+      h = document.createElement('div');
+      h.dataset.id = el.id; h.dataset.end = end;
+      board.appendChild(h);
+    }
+    h.className = 'ep' + (selectedIds.includes(el.id) ? ' on' : '');
+    h.style.left = (x/BOARD_PX_W*100) + '%';
+    h.style.top  = (y/pxH()*100) + '%';
+  });
+}
+
+function lineLenPx(el){ return Math.hypot(el.x2-el.x1, el.y2-el.y1); }
+
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+/* ================= 拖拽 / 缩放 ================= */
+let drag = null;
+let marquee = null;
+let view = { scale:1, panX:0, panY:0 };
+let panDrag = null;
+
+/* ================= 工具悬停预览（点击放置） ================= */
+let pendingType = null;
+let ghostEl = null;
+let ghostLine = null;
+const isLineType = t => t==='line' || t==='arrow';
+
+function cancelPending(){
+  pendingType = null;
+  if(ghostEl){ ghostEl.remove(); ghostEl=null; }
+  if(ghostLine){ ghostLine.remove(); ghostLine=null; }
+  board.style.cursor = '';
+}
+
+function ghostSize(type){
+  const w = type==='text' ? 160 : 180;
+  const h = type==='text' ? 56 : 110;
+  return {w, h};
+}
+
+function buildGhost(){
+  if(isLineType(pendingType)){
+    ghostLine = document.createElementNS(SVGNS, 'line');
+    ghostLine.setAttribute('class', 'ghost-line');
+    ghostLine.setAttribute('stroke', '#000000');
+    ghostLine.setAttribute('stroke-width', 1.7);
+    ghostLine.setAttribute('stroke-linecap', 'round');
+    if(pendingType==='arrow') ghostLine.setAttribute('marker-end','url(#arrowHead)');
+    let gsvg = board.querySelector('#ghostSvg');
+    if(!gsvg){ gsvg=document.createElementNS(SVGNS,'svg'); gsvg.id='ghostSvg'; gsvg.style.position='absolute'; gsvg.style.inset='0'; gsvg.style.width='100%'; gsvg.style.height='100%'; gsvg.style.pointerEvents='none'; gsvg.style.zIndex='5'; board.appendChild(gsvg); }
+    gsvg.setAttribute('viewBox', `0 0 ${BOARD_PX_W} ${pxH()}`);
+    gsvg.appendChild(ghostLine);
+  } else {
+    const {w,h} = ghostSize(pendingType);
+    ghostEl = document.createElement('div');
+    ghostEl.className = 'ghost';
+    ghostEl.innerHTML = `<div class="shape ${pendingType}" style="border-color:#000;background:#fff">${pendingType==='text'?'文本':''}</div>`;
+    ghostEl.style.width = (w/BOARD_PX_W*100)+'%';
+    ghostEl.style.height = (h/pxH()*100)+'%';
+    board.appendChild(ghostEl);
+  }
+}
+
+function moveGhost(p){
+  if(ghostEl){
+    const {w,h} = ghostSize(pendingType);
+    ghostEl.style.left = ((p.px-w/2)/BOARD_PX_W*100)+'%';
+    ghostEl.style.top  = ((p.py-h/2)/pxH()*100)+'%';
+  } else if(ghostLine){
+    const L=240;
+    ghostLine.setAttribute('x1', p.px-L/2); ghostLine.setAttribute('y1', p.py);
+    ghostLine.setAttribute('x2', p.px+L/2); ghostLine.setAttribute('y2', p.py);
+  }
+}
+
+function startPending(type){
+  cancelPending();
+  pendingType = type;
+  board.style.cursor = 'crosshair';
+  buildGhost();
+}
+
+function placePending(p){
+  addElement(pendingType, p.px, p.py);
+  cancelPending();
+}
+
+document.addEventListener('pointermove', e=>{
+  if(!pendingType) return;
+  const p = boardPoint(e);
+  moveGhost({ px:clamp(p.px,0,BOARD_PX_W), py:clamp(p.py,0,pxH()) });
+});
+function boardPoint(e){
+  const r = board.getBoundingClientRect();
+  return {
+    px: (e.clientX - r.left)/r.width*BOARD_PX_W,
+    py: (e.clientY - r.top)/r.height*pxH()
+  };
+}
+
+// 仅切换选中样式，不重建 DOM，避免拖拽时节点被销毁导致失焦
+function syncSelectionUI(){
+  board.querySelectorAll('.el').forEach(d=>d.classList.toggle('selected', selectedIds.includes(d.dataset.id)));
+  board.querySelectorAll('.ep').forEach(h=>h.classList.toggle('on', selectedIds.includes(h.dataset.id)));
+}
+function selectEl(id, additive=false){
+  if(additive){ if(!selectedIds.includes(id)) selectedIds.push(id); }
+  else selectedIds = [id];
+  syncSelectionUI(); renderProps();
+}
+function clearSelection(){ selectedIds = []; syncSelectionUI(); renderProps(); }
+
+// 元素包围盒（内部 px，左上角）
+function elBBox(el){
+  if(isLine(el)) return { x:Math.min(el.x1,el.x2), y:Math.min(el.y1,el.y2),
+                          w:Math.abs(el.x2-el.x1), h:Math.abs(el.y2-el.y1) };
+  return { x:el.x, y:el.y, w:el.w, h:el.h };
+}
+function intersects(a,b){ return a.x<b.x+b.w && a.x+a.w>b.x && a.y<b.y+b.h && a.y+a.h>b.y; }
+
+function snapshotSelected(){
+  return selectedIds.map(id=>{
+    const e = getEl(id); if(!e) return null;
+    return isLine(e) ? { e, x1:e.x1, y1:e.y1, x2:e.x2, y2:e.y2 }
+                     : { e, x:e.x, y:e.y };
+  }).filter(Boolean);
+}
+function applyGroupDelta(snap, dx, dy){
+  snap.forEach(s=>{
+    const e=s.e;
+    if(isLine(e)){
+      e.x1=clamp(s.x1+dx,0,BOARD_PX_W); e.y1=clamp(s.y1+dy,0,pxH());
+      e.x2=clamp(s.x2+dx,0,BOARD_PX_W); e.y2=clamp(s.y2+dy,0,pxH());
+      updateLineDOM(e);
+    } else {
+      e.x=clamp(s.x+dx,0,BOARD_PX_W-e.w); e.y=clamp(s.y+dy,0,pxH()-e.h);
+      updateDomEl(e);
+    }
+  });
+}
+
+function bindBoardEvents(){
+  /* ----- 形状 / 文本 / 图片 ----- */
+  board.querySelectorAll('.el').forEach(div=>{
+    if(div.dataset.bound) return;      // 增量渲染：只绑一次，避免监听器累积
+    const el = getEl(div.dataset.id);
+    if(!el || isLine(el)) return;
+    div.dataset.bound = '1';
+    div.addEventListener('pointerdown', e=>{
+      e.stopPropagation();
+      e.preventDefault();
+      if(!selectedIds.includes(el.id)) selectEl(el.id);
+      const p = boardPoint(e);
+      const handle = e.target.classList.contains('handle');
+      drag = {
+        el, mode: handle ? 'resize' : 'move',
+        offX: p.px - el.x, offY: p.py - el.y,
+        startW: el.w, startH: el.h, startPX: p.px, startPY: p.py,
+        snap: snapshotSelected()
+      };
+      div.setPointerCapture(e.pointerId);
+    });
+    div.addEventListener('pointermove', e=>{
+      if(!drag || drag.el.id!==el.id || drag.mode==='moveline' || drag.mode==='ep') return;
+      const p = boardPoint(e);
+      if(drag.mode==='move'){
+        const dx = p.px - drag.startPX, dy = p.py - drag.startPY;
+        applyGroupDelta(drag.snap, dx, dy);
+      } else {
+        const snap = $('snap').checked ? 20 : 0;
+        let nw = drag.startW + (p.px - drag.startPX);
+        let nh = drag.startH + (p.py - drag.startPY);
+        if(snap){ nw = Math.round(nw/snap)*snap; nh = Math.round(nh/snap)*snap; }
+        el.w = clamp(nw, 40, BOARD_PX_W - el.x);
+        el.h = clamp(nh, 30, pxH() - el.y);
+        updateDomEl(el);
+      }
+      renderProps();
+    });
+    div.addEventListener('pointerup', ()=>{ drag = null; });
+    div.addEventListener('pointercancel', ()=>{ drag = null; });
+
+    // 双击文本节点就地编辑
+    div.addEventListener('dblclick', ()=>{
+      if(el.type!=='text') return;
+      const shape = div.querySelector('.shape');
+      shape.contentEditable = 'true';
+      shape.focus();
+      document.execCommand('selectAll', false, null);
+      const commit = ()=>{
+        el.label = shape.textContent.trim();
+        shape.contentEditable = 'false';
+        renderProps();
+      };
+      shape.onblur = commit;
+      shape.onkeydown = ev=>{ if(ev.key==='Enter'){ ev.preventDefault(); shape.blur(); } };
+    });
+  });
+
+  /* ----- 线段 / 箭头：整体移动 ----- */
+  board.querySelectorAll('.svg-line').forEach(line=>{
+    if(line.dataset.bound) return;
+    line.dataset.bound = '1';
+    const el = getEl(line.dataset.id); if(!el) return;
+    line.addEventListener('pointerdown', e=>{
+      e.stopPropagation(); e.preventDefault();
+      if(!selectedIds.includes(el.id)) selectEl(el.id);
+      const p = boardPoint(e);
+      drag = { el, mode:'moveline', startPX:p.px, startPY:p.py, snap: snapshotSelected() };
+      line.setPointerCapture(e.pointerId);
+    });
+    line.addEventListener('pointermove', e=>{
+      if(!drag || drag.el.id!==el.id || drag.mode!=='moveline') return;
+      const p = boardPoint(e);
+      applyGroupDelta(drag.snap, p.px-drag.startPX, p.py-drag.startPY);
+      renderProps();
+    });
+    line.addEventListener('pointerup', ()=>{ drag = null; });
+    line.addEventListener('pointercancel', ()=>{ drag = null; });
+  });
+
+  /* ----- 端点手柄：调整长度 / 方向 ----- */
+  board.querySelectorAll('.ep').forEach(h=>{
+    if(h.dataset.bound) return;
+    h.dataset.bound = '1';
+    const el = getEl(h.dataset.id); if(!el) return;
+    h.addEventListener('pointerdown', e=>{
+      e.stopPropagation(); e.preventDefault();
+      selectEl(el.id);
+      drag = { el, mode:'ep', end:h.dataset.end };
+      h.setPointerCapture(e.pointerId);
+    });
+    h.addEventListener('pointermove', e=>{
+      if(!drag || drag.el.id!==el.id || drag.mode!=='ep') return;
+      const p = boardPoint(e);
+      if(drag.end==='a'){ el.x1=clamp(p.px,0,BOARD_PX_W); el.y1=clamp(p.py,0,pxH()); }
+      else { el.x2=clamp(p.px,0,BOARD_PX_W); el.y2=clamp(p.py,0,pxH()); }
+      updateLineDOM(el); renderProps();
+    });
+    h.addEventListener('pointerup', ()=>{ drag = null; });
+    h.addEventListener('pointercancel', ()=>{ drag = null; });
+  });
+}
+
+function updateDomEl(el){
+  const div = board.querySelector(`.el[data-id="${el.id}"]`);
+  if(!div) return;
+  div.style.left = (el.x/BOARD_PX_W*100) + '%';
+  div.style.top  = (el.y/pxH()*100) + '%';
+  div.style.width = (el.w/BOARD_PX_W*100) + '%';
+  div.style.height = (el.h/pxH()*100) + '%';
+  const shape = div.querySelector('.shape');
+  if(shape){
+    shape.style.borderColor = el.draw;
+    shape.style.background = el.noFill ? 'transparent' : el.fill;
+    if(el.type!=='image') shape.textContent = el.label;
+  }
+  const img = div.querySelector('.el-img');
+  if(img) img.style.borderColor = el.draw;
+}
+
+function updateLineDOM(el){
+  board.querySelectorAll(`.svg-line[data-id="${el.id}"]`).forEach(l=>{
+    const isHit = l.classList.contains('hit');
+    setLineAttrs(l, el);
+    if(isHit){
+      l.setAttribute('stroke', 'transparent');
+      l.setAttribute('stroke-width', Math.max(el.thick*1.4+14, 18));
+    }
+  });
+  board.querySelectorAll(`.ep[data-id="${el.id}"]`).forEach(h=>{
+    const end = h.dataset.end;
+    const x = end==='a' ? el.x1 : el.x2, y = end==='a' ? el.y1 : el.y2;
+    h.style.left = (x/BOARD_PX_W*100) + '%';
+    h.style.top  = (y/pxH()*100) + '%';
+  });
+}
+
+/* ----- 框选（橡皮筋选区） ----- */
+function marqueeBox(){
+  const x=Math.min(marquee.startPX, marquee.curPX), y=Math.min(marquee.startPY, marquee.curPY);
+  return { x, y, w:Math.abs(marquee.curPX-marquee.startPX), h:Math.abs(marquee.curPY-marquee.startPY) };
+}
+function drawMarquee(){
+  let m = document.getElementById('marquee');
+  if(!m){ m=document.createElement('div'); m.id='marquee'; board.appendChild(m); }
+  const b=marqueeBox();
+  m.style.left=(b.x/BOARD_PX_W*100)+'%'; m.style.top=(b.y/pxH()*100)+'%';
+  m.style.width=(b.w/BOARD_PX_W*100)+'%'; m.style.height=(b.h/pxH()*100)+'%';
+}
+function highlightCandidates(){
+  const b=marqueeBox();
+  const hits=elements.filter(el=>intersects(elBBox(el),b)).map(el=>el.id);
+  board.querySelectorAll('.el').forEach(d=>d.classList.toggle('selected', hits.includes(d.dataset.id)));
+  board.querySelectorAll('.ep').forEach(h=>h.classList.toggle('on', hits.includes(h.dataset.id)));
+}
+function finalizeMarquee(){
+  const b=marqueeBox();
+  selectedIds=elements.filter(el=>intersects(elBBox(el),b)).map(el=>el.id);
+  syncSelectionUI(); renderProps();
+}
+function removeMarquee(){ const m=document.getElementById('marquee'); if(m) m.remove(); }
+
+function zoomAt(e, factor){
+  const r = board.getBoundingClientRect();
+  const s = view.scale;
+  const sNew = clamp(s*factor, 0.3, 3);
+  if(Math.abs(sNew-s) < 1e-3) return;
+  const ux=(e.clientX-r.left)/s, uy=(e.clientY-r.top)/s;
+  const layoutLeft=r.left-view.panX, layoutTop=r.top-view.panY;
+  view.panX = e.clientX - layoutLeft - ux*sNew;
+  view.panY = e.clientY - layoutTop - uy*sNew;
+  view.scale = sNew;
+  applyView();
+}
+
+$('boardWrap').addEventListener('wheel', e=>{
+  if(!e.ctrlKey) return;
+  e.preventDefault();
+  zoomAt(e, e.deltaY<0 ? 1.1 : 1/1.1);
+}, { passive:false });
+
+board.addEventListener('pointerdown', e=>{
+  if(e.target===board || ['defsSvg','ghostSvg'].includes(e.target.id)){
+    const p=boardPoint(e);
+    if(pendingType){ placePending(p); return; }
+    if(e.ctrlKey){
+      // Ctrl + 拖拽：平移画布
+      panDrag={ startX:e.clientX, startY:e.clientY, startPanX:view.panX, startPanY:view.panY };
+      board.classList.add('panning');
+      board.setPointerCapture(e.pointerId);
+    } else {
+      // 普通拖拽：框选
+      marquee={ active:true, moved:false, startPX:p.px, startPY:p.py, curPX:p.px, curPY:p.py };
+      board.setPointerCapture(e.pointerId);
+    }
+  }
+});
+board.addEventListener('pointermove', e=>{
+  if(panDrag){
+    view.panX = panDrag.startPanX + (e.clientX-panDrag.startX);
+    view.panY = panDrag.startPanY + (e.clientY-panDrag.startY);
+    applyView();
+    return;
+  }
+  if(!marquee || !marquee.active) return;
+  const p=boardPoint(e);
+  marquee.curPX=p.px; marquee.curPY=p.py;
+  if(Math.abs(p.px-marquee.startPX)>3 || Math.abs(p.py-marquee.startPY)>3) marquee.moved=true;
+  if(marquee.moved){ drawMarquee(); highlightCandidates(); }
+});
+board.addEventListener('pointerup', ()=>{
+  if(panDrag){ panDrag=null; board.classList.remove('panning'); return; }
+  if(marquee && marquee.active){
+    if(marquee.moved) finalizeMarquee(); else clearSelection();
+    removeMarquee();
+    marquee=null;
+  }
+});
+board.addEventListener('pointercancel', ()=>{
+  if(panDrag){ panDrag=null; board.classList.remove('panning'); }
+  if(marquee){ removeMarquee(); marquee=null; }
+});
+
+/* ================= 属性面板 ================= */
+function renderProps(){
+  const primary = getSelected();
+  if(!primary){
+    $('propEmpty').style.display='block'; $('propBody').style.display='none';
+    $('propEmpty').textContent='点击白板上的元素进行编辑；按住左键拖框可框选多个元素。';
+    return;
+  }
+  if(selectedIds.length>1){
+    $('propEmpty').style.display='block'; $('propBody').style.display='none';
+    $('propEmpty').textContent=`已选中 ${selectedIds.length} 个元素；点击单个元素可编辑属性，按 Delete 删除全部。`;
+    return;
+  }
+  const el = getEl(primary);
+  $('propEmpty').style.display='none'; $('propBody').style.display='block';
+  const line = isLine(el);
+
+  $('pLabelRow').style.display = (!line && el.type!=='image') ? 'flex' : 'none';
+  $('pFillRow').style.display = (!line && el.type!=='text' && el.type!=='image') ? 'flex' : 'none';
+  $('pDrawRow').style.display = line ? 'flex' : (el.type==='text' ? 'none' : 'flex');
+  $('pSizeRow').style.display = (!line && el.type!=='image') ? 'flex' : 'none';
+  $('pPosRow').style.display = (!line) ? 'flex' : 'none';
+  $('pStrokeRow').style.display = line ? 'flex' : 'none';
+  $('pLenRow').style.display = line ? 'flex' : 'none';
+  $('pFileRow').style.display = el.type==='image' ? 'flex' : 'none';
+
+  if(line){
+    $('pDraw').value = el.draw;
+    $('pThick').value = r2(el.thick);
+    const len = lineLenPx(el)*cmPerPx();
+    $('pLen').value = r2(len);
+    $('pCoord').textContent = `${el.type==='arrow'?'箭头':'线段'} ${el.id} · 长度 ${r2(len)} cm`;
+    return;
+  }
+
+  $('pLabel').value = el.label;
+  $('pFill').value = el.fill;
+  $('pNoFill').checked = el.noFill;
+  $('pDraw').value = el.draw;
+  const s = cmPerPx();
+  $('pW').value = r2(el.w*s);
+  $('pH').value = r2(el.h*s);
+  const c = pxToTikz(el);
+  $('pX').value = r2(c.x); $('pY').value = r2(c.y);
+  $('pFile').value = el.imgFile;
+  $('pCoord').textContent = `节点名 ${el.id} · 中心 (${r2(c.x)}, ${r2(c.y)}) cm`;
+}
+
+function bindPropEvents(){
+  $('pLabel').oninput = e=>{ const el=getEl(getSelected()); if(el){ el.label=e.target.value; updateDomEl(el); } };
+  $('pFill').oninput  = e=>{ const el=getEl(getSelected()); if(el){ el.fill=e.target.value; el.noFill=false; $('pNoFill').checked=false; updateDomEl(el); } };
+  $('pNoFill').onchange=e=>{ const el=getEl(getSelected()); if(el){ el.noFill=e.target.checked; updateDomEl(el); } };
+  $('pDraw').oninput  = e=>{ const el=getEl(getSelected()); if(el){ el.draw=e.target.value; if(isLine(el)) updateLineDOM(el); else updateDomEl(el); } };
+  $('pFile').oninput  = e=>{ const el=getEl(getSelected()); if(el){ el.imgFile=e.target.value; } };
+  $('pThick').oninput = e=>{ const el=getEl(getSelected()); if(el){ el.thick=clamp(parseFloat(e.target.value)||1.2, 0.2, 10); updateLineDOM(el); } };
+
+  const setSize = ()=>{
+    const el=getEl(getSelected()); if(!el || isLine(el)) return;
+    const s=cmPerPx();
+    el.w = clamp(parseFloat($('pW').value)||el.w/s, 0.2, MODEL_W)/s;
+    el.h = clamp(parseFloat($('pH').value)||el.h/s, 0.2, MODEL_W/RATIO)/s;
+    el.w = Math.min(el.w, BOARD_PX_W-el.x); el.h = Math.min(el.h, pxH()-el.y);
+    updateDomEl(el); renderProps();
+  };
+  $('pW').onchange = setSize; $('pH').onchange = setSize;
+
+  const setPos = ()=>{
+    const el=getEl(getSelected()); if(!el || isLine(el)) return;
+    const c = tikzToPx(parseFloat($('pX').value)||0, parseFloat($('pY').value)||0);
+    el.x = clamp(c.cx - el.w/2, 0, BOARD_PX_W-el.w);
+    el.y = clamp(c.cy - el.h/2, 0, pxH()-el.h);
+    updateDomEl(el); renderProps();
+  };
+  $('pX').onchange = setPos; $('pY').onchange = setPos;
+
+  const setLen = ()=>{
+    const el=getEl(getSelected()); if(!el || !isLine(el)) return;
+    const targetPx = (parseFloat($('pLen').value)||0.2)/cmPerPx();
+    const dx=el.x2-el.x1, dy=el.y2-el.y1, d=Math.hypot(dx,dy)||1;
+    el.x2 = clamp(el.x1 + dx/d*targetPx, 0, BOARD_PX_W);
+    el.y2 = clamp(el.y1 + dy/d*targetPx, 0, pxH());
+    updateLineDOM(el); renderProps();
+  };
+  $('pLen').onchange = setLen;
+}
+
+/* ================= TikZ 导出 ================= */
+function nodeOptions(el){
+  const s = cmPerPx();
+  const opt = [];
+  if(el.type==='rect') opt.push('rectangle');
+  else if(el.type==='ellipse') opt.push('ellipse');
+  if(el.type!=='text' && el.type!=='image'){
+    opt.push(`draw=${hexToTikz(el.draw)}`, 'thick');
+    if(!el.noFill) opt.push(`fill=${hexToTikz(el.fill)}`);
+  }
+  if(el.type==='image'){
+    opt.push('inner sep=0pt', `draw=${hexToTikz(el.draw)}`);
+  }
+  if(el.type==='text') opt.push('align=center');
+  opt.push(`minimum width=${r2(el.w*s)}cm`, `minimum height=${r2(el.h*s)}cm`);
+  return opt.join(', ');
+}
+
+// 只取文件名，去掉任何目录路径
+function baseName(p){
+  return String(p||'').split(/[\\/]/).pop() || 'image1.png';
+}
+
+function ptToTikz(px, py){
+  const s = cmPerPx();
+  return { x:(px - BOARD_PX_W/2)*s, y:(pxH()/2 - py)*s };
+}
+
+function renderCode(){
+  const lines = [];
+  lines.push('\\begin{tikzpicture}[x=1cm,y=1cm]');
+  elements.forEach(el=>{
+    if(isLine(el)){
+      const a = ptToTikz(el.x1, el.y1), b = ptToTikz(el.x2, el.y2);
+      const opt = [`line width=${r2(el.thick)}pt`, `color=${hexToTikz(el.draw)}`];
+      if(el.type==='arrow') opt.unshift('->');
+      lines.push(`  \\draw[${opt.join(', ')}] (${r2(a.x)}, ${r2(a.y)}) -- (${r2(b.x)}, ${r2(b.y)});`);
+      return;
+    }
+    const c = pxToTikz(el);
+    const opt = nodeOptions(el);
+    if(el.type==='image'){
+      const s = cmPerPx();
+      lines.push(`  \\node[${opt}] (${el.id}) at (${r2(c.x)}, ${r2(c.y)}) {\\includegraphics[width=${r2(el.w*s)}cm]{${baseName(el.imgFile)}}};`);
+    } else {
+      const label = el.label || ' ';
+      lines.push(`  \\node[${opt}] (${el.id}) at (${r2(c.x)}, ${r2(c.y)}) {${label}};`);
+    }
+  });
+  lines.push('\\end{tikzpicture}');
+  $('code').value = lines.join('\n');
+}
+
+/* ================= 事件绑定 ================= */
+$('addRect').onclick   = ()=>startPending('rect');
+$('addEllipse').onclick= ()=>startPending('ellipse');
+$('addText').onclick   = ()=>startPending('text');
+$('addLine').onclick   = ()=>startPending('line');
+$('addArrow').onclick  = ()=>startPending('arrow');
+$('addImage').onclick  = ()=>$('fileInput').click();
+// 降采样生成缩略图，避免全尺寸大图拖慢白板；导出仍用原文件名
+function makeThumb(dataURL, maxDim=320){
+  return new Promise(resolve=>{
+    const img = new Image();
+    img.onload = ()=>{
+      const scale = Math.min(1, maxDim/Math.max(img.width, img.height));
+      const w = Math.max(1, Math.round(img.width*scale));
+      const h = Math.max(1, Math.round(img.height*scale));
+      const c = document.createElement('canvas');
+      c.width=w; c.height=h;
+      c.getContext('2d').drawImage(img, 0, 0, w, h);
+      resolve(c.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = ()=>resolve(dataURL);
+    img.src = dataURL;
+  });
+}
+
+$('fileInput').onchange = async e=>{
+  const f = e.target.files[0]; if(!f) return;
+  const reader = new FileReader();
+  reader.onload = async ev=>{
+    const thumb = await makeThumb(ev.target.result, 320);
+    addElement('image', BOARD_PX_W/2, pxH()/2, { imgSrc: thumb, imgFile: f.name });
+  };
+  reader.readAsDataURL(f);
+  e.target.value='';
+};
+$('delBtn').onclick = deleteSelected;
+$('layerFront').onclick = ()=>moveLayer('front');
+$('layerUp').onclick = ()=>moveLayer('up');
+$('layerDown').onclick = ()=>moveLayer('down');
+$('layerBack').onclick = ()=>moveLayer('back');
+$('clearBtn').onclick = ()=>{ if(confirm('确定清空白板？')){ elements=[]; selectedIds=[]; render(); } };
+$('resetViewBtn').onclick = ()=>{ view={scale:1,panX:0,panY:0}; applyView(); };
+
+ratioSel.onchange = ()=>{
+  const [a,b] = ratioSel.value.split('/').map(Number);
+  RATIO = a/b; resizeBoard(); render();
+};
+modelWEl.onchange = ()=>{ MODEL_W = clamp(parseFloat(modelWEl.value)||12, 2, 40); render(); };
+
+// 导出：点击后才生成代码并展示，供复制
+$('exportBtn').onclick = ()=>{
+  renderCode();
+  $('codeCard').scrollIntoView({behavior:'smooth', block:'nearest'});
+};
+
+$('copyBtn').onclick = async ()=>{
+  if(!$('code').value){ alert('请先点击「导出 LaTeX」生成代码'); return; }
+  try{ await navigator.clipboard.writeText($('code').value); alert('已复制到剪贴板'); }
+  catch(e){ $('code').select(); document.execCommand('copy'); alert('已复制'); }
+};
+$('downloadBtn').onclick = ()=>{
+  if(!$('code').value){ alert('请先点击「导出 LaTeX」生成代码'); return; }
+  const blob = new Blob([$('code').value], {type:'text/x-tex'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'tikz-figure.tex';
+  a.click(); URL.revokeObjectURL(a.href);
+};
+$('resetCam').onclick = ()=>{
+  alert('坐标系说明：\n· 原点在白板几何中心；\n· x 轴向右为正，y 轴向上为正；\n· 单位为 cm；\n· 节点位置为其中心坐标，宽高对应 minimum width / height。');
+};
+
+document.addEventListener('keydown', e=>{
+  if(e.key==='Control') board.classList.add('ctrl-pan');
+  if(e.key==='Escape' && pendingType){ cancelPending(); return; }
+  if((e.key==='Delete'||e.key==='Backspace') && selectedIds.length &&
+     !['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)){
+    deleteSelected();
+  }
+});
+document.addEventListener('keyup', e=>{
+  if(e.key==='Control') board.classList.remove('ctrl-pan');
+});
+window.addEventListener('blur', ()=>board.classList.remove('ctrl-pan'));
+
+window.addEventListener('resize', resizeBoard);
+bindPropEvents();
+resizeBoard();
+render();
+</script>
+</body>
+</html>
+<!-- （注：内容由AI生成） -->
